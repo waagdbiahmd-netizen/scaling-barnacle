@@ -3,27 +3,45 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>OSM + Valhalla + Photon</title>
+  <title>OSM + Valhalla + Photon + Speed Limits</title>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <style>
-    body, html { margin: 0; height: 100%; font-family: -apple-system, sans-serif; }
+    body, html { margin: 0; height: 100%; font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
     #map { height: 100%; width: 100%; }
     .panel {
       position: fixed; top: 12px; left: 12px; right: 12px; z-index: 1000;
       background: rgba(20, 20, 24, 0.92); color: #fff; padding: 10px;
       border-radius: 12px; display: flex; gap: 8px; flex-wrap: wrap;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
     }
-    input, button { padding: 8px; border-radius: 8px; border: none; font-size: 14px; }
-    input { flex: 1; min-width: 140px; }
-    button { background: #0a84ff; color: #fff; font-weight: 600; }
-    #info { font-size: 12px; width: 100%; color: #c7c7cc; }
+    input, button { padding: 8px 10px; border-radius: 8px; border: none; font-size: 14px; }
+    input { flex: 1; min-width: 140px; background: #2c2c32; color: #fff; }
+    input::placeholder { color: #8e8e93; }
+    button { background: #0a84ff; color: #fff; font-weight: 600; cursor: pointer; }
+    button.secondary { background: #3a3a40; }
+    #info { font-size: 12px; width: 100%; color: #c7c7cc; line-height: 1.4; }
+    .speed-badge {
+      background: #ffffff;
+      color: #111111;
+      border: 3px solid #e11d48;
+      border-radius: 50%;
+      width: 28px;
+      height: 28px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 800;
+      font-size: 11px;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.4);
+    }
   </style>
 </head>
 <body>
   <div class="panel">
     <input id="q" placeholder="Search place (Photon / Komoot)..." />
     <button onclick="searchPlace()">Search</button>
-    <button onclick="routeFromHere()">Route (Valhalla)</button>
+    <button onclick="routeFromHere()">Route</button>
+    <button class="secondary" onclick="toggleSpeedLimits()">Speeds</button>
     <div id="info">Tap map to set destination. Tiles & speed limits © OpenStreetMap (ODbL).</div>
   </div>
   <div id="map"></div>
@@ -33,48 +51,122 @@
     const map = L.map('map').setView([21.4858, 39.1925], 12);
     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
       maxZoom: 19,
-      attribution: '© OpenStreetMap contributors (ODbL) | Valhalla FOSSGIS | Photon Komoot'
+      attribution: '© OpenStreetMap contributors (ODbL) | Valhalla FOSSGIS | Photon Komoot | Overpass API'
     }).addTo(map);
 
     let start = { lat: 21.4858, lon: 39.1925 };
     let dest = null;
     let routeLayer = null;
+    let destMarker = null;
+    const speedLayer = L.layerGroup().addTo(map);
+    let speedsVisible = true;
 
     map.on('click', (e) => {
       dest = { lat: e.latlng.lat, lon: e.latlng.lng };
+      if (destMarker) map.removeLayer(destMarker);
+      destMarker = L.marker([dest.lat, dest.lon]).addTo(map).bindPopup('Destination').openPopup();
       document.getElementById('info').textContent = `Destination set: ${dest.lat.toFixed(4)}, ${dest.lon.toFixed(4)}`;
     });
 
     async function searchPlace() {
       const q = document.getElementById('q').value.trim();
       if (!q) return;
-      const res = await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=1`);
-      const data = await res.json();
-      if (data.features?.length) {
-        const [lon, lat] = data.features[0].geometry.coordinates;
-        dest = { lat, lon };
-        map.setView([lat, lon], 14);
-        L.marker([lat, lon]).addTo(map).bindPopup(data.features[0].properties.name || q).openPopup();
-        document.getElementById('info').textContent = `Found: ${data.features[0].properties.name || q}`;
+      document.getElementById('info').textContent = `Searching Photon for "${q}"...`;
+      try {
+        const res = await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=1`);
+        const data = await res.json();
+        if (data.features?.length) {
+          const [lon, lat] = data.features[0].geometry.coordinates;
+          const name = data.features[0].properties.name || q;
+          dest = { lat, lon };
+          map.setView([lat, lon], 14);
+          if (destMarker) map.removeLayer(destMarker);
+          destMarker = L.marker([lat, lon]).addTo(map).bindPopup(name).openPopup();
+          document.getElementById('info').textContent = `Found: ${name}`;
+        } else {
+          document.getElementById('info').textContent = `No results found for "${q}".`;
+        }
+      } catch (err) {
+        document.getElementById('info').textContent = `Search error: ${err.message}`;
       }
     }
 
     async function routeFromHere() {
       if (!dest) return alert('Search or tap a destination first.');
+      document.getElementById('info').textContent = 'Calculating route via Valhalla (FOSSGIS)...';
       const body = {
         locations: [start, dest],
         costing: 'auto',
         directions_options: { units: 'kilometers' }
       };
-      const res = await fetch(`https://valhalla1.openstreetmap.de/route?json=${encodeURIComponent(JSON.stringify(body))}`);
-      const data = await res.json();
-      if (data.trip?.legs?.[0]) {
-        const leg = data.trip.legs[0];
-        const coords = decodePolyline6(leg.shape);
-        if (routeLayer) map.removeLayer(routeLayer);
-        routeLayer = L.polyline(coords, { color: '#0a84ff', weight: 5 }).addTo(map);
-        map.fitBounds(routeLayer.getBounds());
-        document.getElementById('info').textContent = `Distance: ${leg.summary.length.toFixed(1)} km • Time: ${Math.round(leg.summary.time / 60)} min`;
+      try {
+        const res = await fetch(`https://valhalla1.openstreetmap.de/route?json=${encodeURIComponent(JSON.stringify(body))}`);
+        const data = await res.json();
+        if (data.trip?.legs?.[0]) {
+          const leg = data.trip.legs[0];
+          const coords = decodePolyline6(leg.shape);
+          if (routeLayer) map.removeLayer(routeLayer);
+          routeLayer = L.polyline(coords, { color: '#0a84ff', weight: 5, opacity: 0.9 }).addTo(map);
+          map.fitBounds(routeLayer.getBounds(), { padding: [50, 50] });
+          const summary = `Distance: ${leg.summary.length.toFixed(1)} km • Time: ${Math.round(leg.summary.time / 60)} min`;
+          document.getElementById('info').textContent = `${summary} • Loading OSM speed limits...`;
+          await loadSpeedLimitsForBounds(routeLayer.getBounds(), summary);
+        }
+      } catch (err) {
+        document.getElementById('info').textContent = `Routing error: ${err.message}`;
+      }
+    }
+
+    async function loadSpeedLimitsForBounds(bounds, summaryText) {
+      speedLayer.clearLayers();
+      const s = bounds.getSouth().toFixed(4);
+      const w = bounds.getWest().toFixed(4);
+      const n = bounds.getNorth().toFixed(4);
+      const e = bounds.getEast().toFixed(4);
+
+      const query = `[out:json][timeout:15];way["highway"]["maxspeed"](${s},${w},${n},${e});out center tags 120;`;
+      try {
+        const res = await fetch('https://overpass-api.de/api/interpreter', {
+          method: 'POST',
+          body: 'data=' + encodeURIComponent(query)
+        });
+        const data = await res.json();
+        let count = 0;
+        const seen = new Set();
+
+        for (const el of (data.elements || [])) {
+          if (!el.center || !el.tags?.maxspeed) continue;
+          const speedVal = parseInt(el.tags.maxspeed, 10);
+          if (isNaN(speedVal)) continue;
+
+          // Simple spatial deduplication so badges don't stack on top of each other
+          const key = `${Math.round(el.center.lat * 200)}_${Math.round(el.center.lon * 200)}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+
+          const icon = L.divIcon({
+            className: '',
+            html: `<div class="speed-badge">${speedVal}</div>`,
+            iconSize: [28, 28],
+            iconAnchor: [14, 14]
+          });
+          L.marker([el.center.lat, el.center.lon], { icon })
+            .bindPopup(`${el.tags.name || 'Road'} — Speed limit: <b>${el.tags.maxspeed}</b>`)
+            .addTo(speedLayer);
+          count++;
+        }
+        document.getElementById('info').textContent = `${summaryText} • ${count} speed limit signs loaded`;
+      } catch (err) {
+        document.getElementById('info').textContent = `${summaryText} • Speed limit overlay unavailable`;
+      }
+    }
+
+    function toggleSpeedLimits() {
+      speedsVisible = !speedsVisible;
+      if (speedsVisible) {
+        map.addLayer(speedLayer);
+      } else {
+        map.removeLayer(speedLayer);
       }
     }
 
