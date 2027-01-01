@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OSM + Valhalla + Photon</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <style>
+    body, html { margin: 0; height: 100%; font-family: -apple-system, sans-serif; }
+    #map { height: 100%; width: 100%; }
+    .panel {
+      position: fixed; top: 12px; left: 12px; right: 12px; z-index: 1000;
+      background: rgba(20, 20, 24, 0.92); color: #fff; padding: 10px;
+      border-radius: 12px; display: flex; gap: 8px; flex-wrap: wrap;
+    }
+    input, button { padding: 8px; border-radius: 8px; border: none; font-size: 14px; }
+    input { flex: 1; min-width: 140px; }
+    button { background: #0a84ff; color: #fff; font-weight: 600; }
+    #info { font-size: 12px; width: 100%; color: #c7c7cc; }
+  </style>
+</head>
+<body>
+  <div class="panel">
+    <input id="q" placeholder="Search place (Photon / Komoot)..." />
+    <button onclick="searchPlace()">Search</button>
+    <button onclick="routeFromHere()">Route (Valhalla)</button>
+    <div id="info">Tap map to set destination. Tiles & speed limits © OpenStreetMap (ODbL).</div>
+  </div>
+  <div id="map"></div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script>
+    const map = L.map('map').setView([21.4858, 39.1925], 12);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '© OpenStreetMap contributors (ODbL) | Valhalla FOSSGIS | Photon Komoot'
+    }).addTo(map);
+
+    let start = { lat: 21.4858, lon: 39.1925 };
+    let dest = null;
+    let routeLayer = null;
+
+    map.on('click', (e) => {
+      dest = { lat: e.latlng.lat, lon: e.latlng.lng };
+      document.getElementById('info').textContent = `Destination set: ${dest.lat.toFixed(4)}, ${dest.lon.toFixed(4)}`;
+    });
+
+    async function searchPlace() {
+      const q = document.getElementById('q').value.trim();
+      if (!q) return;
+      const res = await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=1`);
+      const data = await res.json();
+      if (data.features?.length) {
+        const [lon, lat] = data.features[0].geometry.coordinates;
+        dest = { lat, lon };
+        map.setView([lat, lon], 14);
+        L.marker([lat, lon]).addTo(map).bindPopup(data.features[0].properties.name || q).openPopup();
+        document.getElementById('info').textContent = `Found: ${data.features[0].properties.name || q}`;
+      }
+    }
+
+    async function routeFromHere() {
+      if (!dest) return alert('Search or tap a destination first.');
+      const body = {
+        locations: [start, dest],
+        costing: 'auto',
+        directions_options: { units: 'kilometers' }
+      };
+      const res = await fetch(`https://valhalla1.openstreetmap.de/route?json=${encodeURIComponent(JSON.stringify(body))}`);
+      const data = await res.json();
+      if (data.trip?.legs?.[0]) {
+        const leg = data.trip.legs[0];
+        const coords = decodePolyline6(leg.shape);
+        if (routeLayer) map.removeLayer(routeLayer);
+        routeLayer = L.polyline(coords, { color: '#0a84ff', weight: 5 }).addTo(map);
+        map.fitBounds(routeLayer.getBounds());
+        document.getElementById('info').textContent = `Distance: ${leg.summary.length.toFixed(1)} km • Time: ${Math.round(leg.summary.time / 60)} min`;
+      }
+    }
+
+    function decodePolyline6(str) {
+      let index = 0, lat = 0, lng = 0, coords = [];
+      while (index < str.length) {
+        let b, shift = 0, result = 0;
+        do { b = str.charCodeAt(index++) - 63; result |= (b & 0x1f) << shift; shift += 5; } while (b >= 0x20);
+        lat += (result & 1) ? ~(result >> 1) : (result >> 1);
+        shift = 0; result = 0;
+        do { b = str.charCodeAt(index++) - 63; result |= (b & 0x1f) << shift; shift += 5; } while (b >= 0x20);
+        lng += (result & 1) ? ~(result >> 1) : (result >> 1);
+        coords.push([lat / 1e6, lng / 1e6]);
+      }
+      return coords;
+    }
+  </script>
+</body>
+</html>
